@@ -104,10 +104,10 @@ class NativeWorkspaceDockTests(unittest.TestCase):
         self.window.backend_action = lambda mode, path: calls.append((mode, path))
         decompile = next(button for button in report.findChildren(QPushButton) if button.text() == "Decompile to .gd")
         decompile.click()
-        self.assertEqual(calls.pop(), ("decompile", source))
+        self.assertEqual(calls.pop(), ("decompile", source.resolve()))
         compare = next(action for action in more.menu().actions() if action.text() == "Compare…")
         compare.trigger()
-        self.assertEqual(calls.pop(), ("diff", source))
+        self.assertEqual(calls.pop(), ("diff", source.resolve()))
 
     def test_all_five_panels_are_native_closable_movable_floatable_docks(self):
         self.assertEqual(len(self.docks), 5)
@@ -197,7 +197,7 @@ class NativeWorkspaceDockTests(unittest.TestCase):
             self.addCleanup(setattr, self.window, "root", old_root)
             menus = []
             with patch.object(self.main_module, "QMenu", side_effect=lambda *args: menus.append(Menu(*args)) or menus[-1]):
-                self.window.tree_context_menu(QPoint(0, 0))
+                self.window.tree_context_menu(QPoint(-1, -1))
             self.assertEqual(len(menus), 1)
             labels = {action.text() for action in menus[0].items}
             self.assertIn("Compile .gd files in this folder…", labels)

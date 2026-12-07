@@ -1618,9 +1618,55 @@ private fun SettingsPage(
         Text("Discovery", style = MaterialTheme.typography.titleMedium)
         SettingSwitch("Show system apps", state.showSystemApps, model::setShowSystem)
         SettingSwitch("Include non-Godot apps", state.includeNonGodot, model::setIncludeNonGodot)
-        Text("Godot applications and GDSC v101 remain the default focus. Non-Godot visibility enables Smali text editing for imported source files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Godot applications and GDSC v100/v101 remain the default focus. Non-Godot visibility enables Smali text editing for imported source files.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         Text("Compilation", style = MaterialTheme.typography.titleMedium)
+        Text("Target GDSC bytecode", style = MaterialTheme.typography.bodyMedium)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            listOf(
+                101 to "v101",
+                100 to "v100",
+                0 to "GDRE"
+            ).forEachIndexed { index, choice ->
+                SegmentedButton(
+                    selected = state.bytecodeVersion == choice.first,
+                    onClick = { model.setBytecodeVersion(choice.first) },
+                    shape = SegmentedButtonDefaults.itemShape(index, 3)
+                ) { Text(choice.second) }
+            }
+        }
+        Text(
+            when (state.bytecodeVersion) {
+                101 -> "Godot 4.5+ · native OpenGDS compatibility"
+                100 -> "Godot 4.3–4.4 · translated through the v100 adapter"
+                else -> "GDRE Tools · exact engine release or commit below; supports legacy and custom targets."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = state.engineVersion,
+            onValueChange = model::setEngineVersion,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("GDRE engine version or commit") },
+            placeholder = { Text("e.g. 3.5.0, 4.3.0, or commit hash") },
+            enabled = state.bytecodeVersion == 0
+        )
+        OutlinedTextField(
+            value = state.gdreToolsPath,
+            onValueChange = model::setGdreToolsPath,
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            label = { Text("GDRE executable path (optional)") },
+            placeholder = { Text("/data/user/0/.../gdre_tools") },
+            enabled = state.bytecodeVersion == 0
+        )
+        Text(
+            "GDRE mode uses this executable path first. Leave it blank to search GDRE_TOOLS or gdre_tools on PATH. The binary must be executable and built for this Android device ABI. The selected engine target is shared by single-file, batch, repack and decompile operations.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         SettingSwitch("Zstandard compression", state.compressed, model::setCompressed)
         SettingSwitch("Replace existing .gd/.gdc outputs", state.overwrite, model::setOverwrite)
         Text("When enabled, imports and generated .gd/.gdc outputs can replace same-name files; the previous file is kept as a .bak backup.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
