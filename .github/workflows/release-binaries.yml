@@ -56,6 +56,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Python 3.11 for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify Chaquopy build Python
+        run: python3.11 --version
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
