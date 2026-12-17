@@ -53,6 +53,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Python 3.11 for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify Chaquopy build Python
+        run: python3.11 --version
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -74,16 +80,33 @@ jobs:
           path: OpenGDS-IDE-Android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+      - name: Enable KVM or configure Android Emulator TCG fallback
+        shell: bash
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            echo "KVM acceleration is available."
+          else
+            echo "KVM is unavailable; enabling Android Emulator TCG software CPU emulation."
+            echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+          fi
       - name: Launch APK in Android emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_I_WANT_MY_TCG: ${{ env.ANDROID_I_WANT_MY_TCG }}
         with:
-          api-level: 35
-          target: google_apis
+          api-level: 30
+          target: default
           arch: x86_64
           profile: pixel_2
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          emulator-boot-timeout: 600
+          emulator-boot-timeout: 900
           disable-animations: true
+          disable-linux-hw-accel: auto
           script: |
             adb install OpenGDS-IDE-Android/app/build/outputs/apk/debug/app-debug.apk
             adb shell monkey -p com.ABDO10DZ.OpenGDS -c android.intent.category.LAUNCHER 1
