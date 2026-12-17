@@ -7,6 +7,9 @@ on:
         required: true
         default: 1.0.3-beta
         type: string
+  push:
+    branches:
+      - ci/release-runner-recovery-2026-12-17
 permissions:
   contents: write
 jobs:
@@ -103,9 +106,9 @@ jobs:
       - name: Create downloadable draft prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag_name }}
+          tag_name: ${{ inputs.tag_name || '1.0.3-beta' }}
           target_commitish: ${{ github.sha }}
-          name: OpenGDS ${{ inputs.tag_name }}
+          name: OpenGDS ${{ inputs.tag_name || '1.0.3-beta' }}
           draft: true
           prerelease: true
           generate_release_notes: true
