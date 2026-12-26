@@ -503,7 +503,7 @@ object ApkRepacker {
             compressed += entry.compressedSize.coerceAtLeast(0L)
             val lower = entry.name.lowercase()
             if (lower.endsWith(".gdc")) gdc++
-            if (lower.endsWith(".pck")) pck++
+            if (lower.endsWith(".pck") || lower.endsWith(".sparsepck")) pck++
             if (lower.startsWith("lib/") && lower.endsWith(".so")) native++
         }
         ArchiveStats(entries, uncompressed, compressed, gdc, pck, native)
