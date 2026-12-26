@@ -460,7 +460,7 @@ object GodotPckExtractor {
 
     private fun normalizeSparsePath(rawPath: String): String? {
         val relative = rawPath.removePrefix("res://").replace('\\', '/')
-        if (relative.isBlank() || relative.startsWith('/') || relative.contains('\\u0000')) return null
+        if (relative.isBlank() || relative.startsWith('/') || relative.contains('\u0000')) return null
         val segments = relative.split('/')
         if (segments.any { it.isBlank() || it == "." || it == ".." }) return null
         return relative
