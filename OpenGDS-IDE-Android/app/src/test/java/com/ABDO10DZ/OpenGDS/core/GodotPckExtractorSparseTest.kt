@@ -132,7 +132,8 @@ class GodotPckExtractorSparseTest {
         val path = String(pathBytes, StandardCharsets.UTF_8).trimEnd('\u0000')
         val offset = input.long
         val size = input.long
-        val md5 = ByteArray(16).also(input::get)
+        val md5 = ByteArray(16)
+        input.get(md5)
         val flags = input.int.toLong() and 0xffff_ffffL
         return SparseEntry(path, offset, size, md5, flags)
     }
