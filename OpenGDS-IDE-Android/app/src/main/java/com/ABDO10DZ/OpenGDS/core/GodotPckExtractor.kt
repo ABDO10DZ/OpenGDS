@@ -134,7 +134,7 @@ object GodotPckExtractor {
                     canRebuild = result.second.canRebuild,
                     sparseBundle = result.second.sparseBundle,
                     externalRootRelativePath = if (result.second.sparseBundle) {
-                        pck.parentFile?.relativeTo(projectRoot)?.invariantSeparatorsPath.orEmpty()
+                        pack.parentFile?.relativeTo(projectRoot)?.invariantSeparatorsPath.orEmpty()
                     } else ""
                 )
                 mappings.removeAll { it.sourceRelativePath == mapping.sourceRelativePath }
