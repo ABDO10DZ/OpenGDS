@@ -121,6 +121,6 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
             "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973"
           set -o pipefail
-      - name: Compile Android debug Kotlin
+      - name: Run Android JVM regression tests and compile Kotlin
         working-directory: OpenGDS-IDE-Android
-        run: gradle --no-daemon :app:compileDebugKotlin
+        run: gradle --no-daemon :app:testDebugUnitTest :app:compileDebugKotlin
