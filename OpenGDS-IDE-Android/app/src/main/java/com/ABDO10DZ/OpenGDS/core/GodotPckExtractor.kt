@@ -7,10 +7,15 @@ import java.security.MessageDigest
 import java.util.Base64
 
 /**
- * Reads and rebuilds ordinary Godot PCK v2-v4 archives.
- * APK exports commonly store project resources in assets/<name>.pck.
- * Encrypted directories, encrypted entries, sparse bundles and delta entries are
- * deliberately skipped; a partial extraction is never offered for rebuilding.
+ * Reads and rebuilds Godot PCK v2-v4 archives, including v4 sparse-bundle indexes.
+ *
+ * Ordinary PCKs contain resource payloads. Sparse bundles contain only an index;
+ * their payload files are stored beside the PCK under the indexed resource paths.
+ * Sparse rebuilds therefore update the index size/MD5 fields from those external
+ * files without moving or rewriting the payloads.
+ *
+ * Encrypted directories/entries and delta/removal records remain unsupported and
+ * are rejected for rebuild rather than being silently dropped.
  */
 object GodotPckExtractor {
     private const val FLAG_DIRECTORY_ENCRYPTED = 1L shl 0
@@ -31,7 +36,9 @@ object GodotPckExtractor {
         val offset: Long,
         val size: Long,
         val md5: ByteArray,
-        val flags: Long
+        val flags: Long,
+        val sizeFieldPosition: Long,
+        val md5FieldPosition: Long
     )
 
     private data class Mapping(
@@ -42,7 +49,9 @@ object GodotPckExtractor {
         val engineMinor: Int,
         val enginePatch: Int,
         val sourceDigest: String,
-        val canRebuild: Boolean
+        val canRebuild: Boolean,
+        val sparseBundle: Boolean = false,
+        val externalRootRelativePath: String = ""
     )
 
     private data class WriteEntry(
@@ -60,11 +69,16 @@ object GodotPckExtractor {
         val message: String
     )
 
+    private fun isGodotPackFile(file: File): Boolean {
+        val name = file.name.lowercase()
+        return name.endsWith(".pck") || name.endsWith(".sparsepck")
+    }
+
     fun extractPacks(projectRoot: File, cancelFile: File? = null): List<Result> {
         if (!projectRoot.isDirectory) return emptyList()
         val packs = projectRoot.walkTopDown()
             .filter { file ->
-                file.isFile && file.extension.equals("pck", true) &&
+                file.isFile && isGodotPackFile(file) &&
                     !file.relativeTo(projectRoot).invariantSeparatorsPath.startsWith("_pck/")
             }
             .toList()
@@ -117,7 +131,11 @@ object GodotPckExtractor {
                     engineMinor = result.second.engineMinor,
                     enginePatch = result.second.enginePatch,
                     sourceDigest = digest,
-                    canRebuild = result.second.canRebuild
+                    canRebuild = result.second.canRebuild,
+                    sparseBundle = result.second.sparseBundle,
+                    externalRootRelativePath = if (result.second.sparseBundle) {
+                        pck.parentFile?.relativeTo(projectRoot)?.invariantSeparatorsPath.orEmpty()
+                    } else ""
                 )
                 mappings.removeAll { it.sourceRelativePath == mapping.sourceRelativePath }
                 mappings += mapping
@@ -146,7 +164,16 @@ object GodotPckExtractor {
     fun canRebuild(projectRoot: File, selectedFile: File): Boolean {
         val selectedRelative = relativePathOrNull(projectRoot, selectedFile) ?: return false
         return readMappings(projectRoot).any { mapping ->
-            mapping.canRebuild && selectedRelative.startsWith(mapping.contentRelativePath.trimEnd('/') + "/")
+            if (!mapping.canRebuild) {
+                false
+            } else {
+                val ownerRoot = if (mapping.sparseBundle) {
+                    mapping.externalRootRelativePath
+                } else {
+                    mapping.contentRelativePath
+                }
+                ownerRoot.isNotBlank() && selectedRelative.startsWith(ownerRoot.trimEnd('/') + "/")
+            }
         }
     }
 
@@ -155,7 +182,8 @@ object GodotPckExtractor {
         val selectedRelative = relativePathOrNull(projectRoot, selectedFile)
             ?: throw IllegalArgumentException("Selected file is outside the project workspace")
         val mapping = readMappings(projectRoot).firstOrNull { item ->
-            selectedRelative.startsWith(item.contentRelativePath.trimEnd('/') + "/")
+            val ownerRoot = if (item.sparseBundle) item.externalRootRelativePath else item.contentRelativePath
+            ownerRoot.isNotBlank() && selectedRelative.startsWith(ownerRoot.trimEnd('/') + "/")
         } ?: throw IllegalStateException("Selected file is not inside an extracted PCK")
         return rebuildMapping(projectRoot, mapping, cancelFile)
     }
@@ -164,7 +192,7 @@ object GodotPckExtractor {
     fun rebuildAll(projectRoot: File, cancelFile: File? = null): List<String> {
         val packFiles = projectRoot.walkTopDown()
             .filter { file ->
-                file.isFile && file.extension.equals("pck", true) &&
+                file.isFile && isGodotPackFile(file) &&
                     !file.relativeTo(projectRoot).invariantSeparatorsPath.startsWith("_pck/")
             }
             .toList()
@@ -192,17 +220,32 @@ object GodotPckExtractor {
         if (!mapping.canRebuild) {
             throw IllegalStateException("This PCK was only partially extracted; encrypted, delta, or invalid entries prevent a safe rebuild")
         }
-        val contentRoot = File(projectRoot, mapping.contentRelativePath).canonicalFile
         val target = File(projectRoot, mapping.sourceRelativePath).canonicalFile
-        if (!contentRoot.isDirectory || !target.isFile || !target.parentFile.isDirectory) throw IllegalStateException("PCK workspace files are missing; reopen the original APK before rebuilding")
+        if (!target.isFile || !target.parentFile.isDirectory) {
+            throw IllegalStateException("PCK workspace files are missing; reopen the original APK before rebuilding")
+        }
         val temp = File(target.parentFile, target.name + ".opengds-tmp")
         val backup = File(target.parentFile, target.name + ".bak")
         temp.delete()
 
-        writePack(
-            contentRoot, temp, mapping.formatVersion,
-            mapping.engineMajor, mapping.engineMinor, mapping.enginePatch, cancelFile
-        )
+        if (mapping.sparseBundle) {
+            val expectedRoot = target.parentFile.relativeTo(projectRoot.canonicalFile).invariantSeparatorsPath
+            if (mapping.externalRootRelativePath != expectedRoot) {
+                throw IllegalStateException("Sparse PCK external-resource root no longer matches its APK split; reopen the original APK.")
+            }
+            writeSparseIndex(
+                target, temp, File(projectRoot, mapping.externalRootRelativePath), cancelFile
+            )
+        } else {
+            val contentRoot = File(projectRoot, mapping.contentRelativePath).canonicalFile
+            if (!contentRoot.isDirectory) {
+                throw IllegalStateException("PCK workspace files are missing; reopen the original APK before rebuilding")
+            }
+            writePack(
+                contentRoot, temp, mapping.formatVersion,
+                mapping.engineMajor, mapping.engineMinor, mapping.enginePatch, cancelFile
+            )
+        }
         checkCancelled(cancelFile)
         backup.delete()
         var previousMoved = false
@@ -220,7 +263,11 @@ object GodotPckExtractor {
             mappings.removeAll { it.sourceRelativePath == mapping.sourceRelativePath }
             mappings += updated
             writeMappings(projectRoot, mappings)
-            return "Rebuilt ${mapping.sourceRelativePath} from ${mapping.contentRelativePath}; original saved as ${backup.name}"
+            return if (mapping.sparseBundle) {
+                "Rebuilt sparse PCK index ${mapping.sourceRelativePath} from external resources in ${mapping.externalRootRelativePath}; original saved as ${backup.name}"
+            } else {
+                "Rebuilt ${mapping.sourceRelativePath} from ${mapping.contentRelativePath}; original saved as ${backup.name}"
+            }
         } catch (error: Exception) {
             if (rebuiltMoved) target.delete()
             if (previousMoved && backup.exists() && !backup.renameTo(target)) {
@@ -237,12 +284,16 @@ object GodotPckExtractor {
         val formatVersion: Int,
         val engineMajor: Int,
         val engineMinor: Int,
-        val enginePatch: Int
+        val enginePatch: Int,
+        val packFlags: Long
     )
 
     private fun extractOne(pck: File, outputRoot: File, cancelFile: File?): Pair<Result, MappingData> {
         RandomAccessFile(pck, "r").use { input ->
             val parsed = parse(input, cancelFile)
+            if ((parsed.packFlags and FLAG_SPARSE_BUNDLE) != 0L) {
+                return extractSparseBundle(pck, parsed, outputRoot, cancelFile)
+            }
             outputRoot.mkdirs()
             var extracted = 0
             var skipped = 0
@@ -333,8 +384,185 @@ object GodotPckExtractor {
         val engineMajor: Int,
         val engineMinor: Int,
         val enginePatch: Int,
-        val canRebuild: Boolean
+        val canRebuild: Boolean,
+        val sparseBundle: Boolean = false
     )
+
+    /**
+     * Sparse PCK v4 stores a directory/index only. Each indexed resource is a
+     * separate file beside the PCK in the APK asset tree (e.g. assets/<res-path>).
+     * Validate that initial layout, but do not copy payloads into the ordinary-PCK
+     * staging directory: the APK workspace already contains the external assets.
+     */
+    private fun extractSparseBundle(
+        pck: File,
+        parsed: ParsedPck,
+        outputRoot: File,
+        cancelFile: File?
+    ): Pair<Result, MappingData> {
+        outputRoot.mkdirs()
+        val externalRoot = pck.parentFile?.canonicalFile
+            ?: throw IllegalArgumentException("Sparse PCK has no external-resource directory")
+        var extracted = 0
+        var skipped = 0
+        var scripts = 0
+        var totalBytes = 0L
+        val seenPaths = HashSet<String>()
+
+        for (entry in parsed.entries) {
+            checkCancelled(cancelFile)
+            if (entry.flags != 0L || entry.offset != 0L) {
+                skipped++
+                continue
+            }
+            val relative = normalizeSparsePath(entry.path)
+            if (relative == null || !seenPaths.add(relative)) {
+                skipped++
+                continue
+            }
+            val resource = resolveSparseResource(externalRoot, relative)
+            if (resource == null || !resource.isFile) {
+                skipped++
+                continue
+            }
+            val size = resource.length()
+            if (size != entry.size || size > MAX_ENTRY_BYTES || size > MAX_TOTAL_BYTES - totalBytes) {
+                skipped++
+                continue
+            }
+            if (!MessageDigest.isEqual(resource.md5(cancelFile), entry.md5)) {
+                skipped++
+                continue
+            }
+            totalBytes += size
+            extracted++
+            if (relative.endsWith(".gdc", ignoreCase = true)) scripts++
+        }
+
+        val canRebuild = skipped == 0 && extracted == parsed.entries.size
+        val result = Result(
+            extracted,
+            skipped,
+            scripts,
+            "[PCK] ${pck.name}: sparse bundle v${parsed.formatVersion}; validated $extracted external resources ($scripts .gdc files); " +
+                "skipped $skipped missing, changed, unsafe, or unsupported entries." +
+                if (canRebuild) " Sparse index rebuild enabled." else " Safe rebuild disabled."
+        )
+        return result to MappingData(
+            parsed.formatVersion,
+            parsed.engineMajor,
+            parsed.engineMinor,
+            parsed.enginePatch,
+            canRebuild,
+            sparseBundle = true
+        )
+    }
+
+    private fun normalizeSparsePath(rawPath: String): String? {
+        val relative = rawPath.removePrefix("res://").replace('\\', '/')
+        if (relative.isBlank() || relative.startsWith('/') || relative.contains('\\u0000')) return null
+        val segments = relative.split('/')
+        if (segments.any { it.isBlank() || it == "." || it == ".." }) return null
+        return relative
+    }
+
+    private fun resolveSparseResource(externalRoot: File, relativePath: String): File? = try {
+        val root = externalRoot.canonicalFile.toPath()
+        val resource = File(externalRoot, relativePath).canonicalFile
+        if (!resource.toPath().startsWith(root)) null else resource
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Rewrites only the fixed-width size and MD5 fields in a sparse PCK directory.
+     * All paths, offsets, flags, reserved header bytes, and external asset bytes stay
+     * untouched. This is the correct operation when a GDC resource changes size.
+     */
+    private fun writeSparseIndex(
+        sourcePck: File,
+        destination: File,
+        externalRoot: File,
+        cancelFile: File?
+    ) {
+        val parsed = RandomAccessFile(sourcePck, "r").use { parse(it, cancelFile) }
+        if ((parsed.packFlags and FLAG_SPARSE_BUNDLE) == 0L || parsed.formatVersion != 4) {
+            throw IllegalStateException("Sparse index rebuild requires a Godot PCK v4 sparse bundle")
+        }
+        if (parsed.entries.isEmpty()) throw IllegalStateException("Sparse PCK directory is empty")
+
+        val root = externalRoot.canonicalFile
+        val updates = ArrayList<Triple<Entry, Long, ByteArray>>(parsed.entries.size)
+        var totalBytes = 0L
+        val seenPaths = HashSet<String>()
+        for (entry in parsed.entries) {
+            checkCancelled(cancelFile)
+            if (entry.flags != 0L || entry.offset != 0L) {
+                throw IllegalStateException("Sparse PCK entry '${entry.path}' uses unsupported flags or a non-zero payload offset")
+            }
+            val relative = normalizeSparsePath(entry.path)
+                ?: throw IllegalStateException("Sparse PCK contains an unsafe resource path")
+            if (!seenPaths.add(relative)) {
+                throw IllegalStateException("Sparse PCK contains duplicate resource path '$relative'")
+            }
+            val resource = resolveSparseResource(root, relative)
+                ?: throw IllegalStateException("Sparse PCK resource escapes its external root: '$relative'")
+            if (!resource.isFile) {
+                throw IllegalStateException("Sparse PCK resource is missing: '$relative'")
+            }
+            val size = resource.length()
+            if (size > MAX_ENTRY_BYTES || size > MAX_TOTAL_BYTES - totalBytes) {
+                throw IllegalStateException("Sparse PCK resource set exceeds the 512 MiB/file or 2 GiB/total safety limit")
+            }
+            totalBytes += size
+            updates += Triple(entry, size, resource.md5(cancelFile))
+        }
+
+        destination.parentFile?.mkdirs()
+        destination.delete()
+        sourcePck.inputStream().buffered().use { input ->
+            destination.outputStream().buffered().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkCancelled(cancelFile)
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+            }
+        }
+
+        RandomAccessFile(destination, "rw").use { output ->
+            for ((entry, size, digest) in updates) {
+                checkCancelled(cancelFile)
+                output.seek(entry.sizeFieldPosition)
+                output.writeU64(size)
+                output.seek(entry.md5FieldPosition)
+                output.write(digest)
+            }
+            output.fd.sync()
+        }
+
+        // Re-read the output before committing it. This guards against bad seeks,
+        // malformed directories, and accidental changes outside the metadata fields.
+        val verified = RandomAccessFile(destination, "r").use { parse(it, cancelFile) }
+        if (verified.packFlags != parsed.packFlags ||
+            verified.formatVersion != parsed.formatVersion ||
+            verified.entries.size != updates.size
+        ) {
+            throw IllegalStateException("Sparse PCK index verification failed after rewrite")
+        }
+        for (index in updates.indices) {
+            val (before, expectedSize, expectedDigest) = updates[index]
+            val after = verified.entries[index]
+            if (after.path != before.path || after.offset != before.offset ||
+                after.flags != before.flags || after.size != expectedSize ||
+                !MessageDigest.isEqual(after.md5, expectedDigest)
+            ) {
+                throw IllegalStateException("Sparse PCK index verification failed at entry $index ('${before.path}')")
+            }
+        }
+    }
 
     private fun parse(input: RandomAccessFile, cancelFile: File?): ParsedPck {
         checkCancelled(cancelFile)
@@ -353,8 +581,8 @@ object GodotPckExtractor {
         if ((packFlags and FLAG_DIRECTORY_ENCRYPTED) != 0L) {
             throw IllegalArgumentException("PCK directory is encrypted; a project encryption key is required")
         }
-        if ((packFlags and FLAG_SPARSE_BUNDLE) != 0L) {
-            throw IllegalArgumentException("sparse PCK bundles reference external payload files and are not supported")
+        if ((packFlags and FLAG_SPARSE_BUNDLE) != 0L && version != 4L) {
+            throw IllegalArgumentException("Sparse PCK bundles are currently supported only in PCK v4")
         }
 
         // The PCK has already been carved out of the APK ZIP, so its header offset is zero.
@@ -380,12 +608,14 @@ object GodotPckExtractor {
             val pathBytes = ByteArray(pathLength.toInt()).also(input::readFully)
             val path = String(pathBytes, StandardCharsets.UTF_8).trimEnd('\u0000')
             val offset = input.readU64()
+            val sizeFieldPosition = input.filePointer
             val size = input.readU64()
+            val md5FieldPosition = input.filePointer
             val md5 = ByteArray(16).also(input::readFully)
             val flags = input.readU32()
-            entries += Entry(path, offset, size, md5, flags)
+            entries += Entry(path, offset, size, md5, flags, sizeFieldPosition, md5FieldPosition)
         }
-        return ParsedPck(entries, fileBase, version.toInt(), engineMajor, engineMinor, enginePatch)
+        return ParsedPck(entries, fileBase, version.toInt(), engineMajor, engineMinor, enginePatch, packFlags)
     }
 
     private fun writePack(
@@ -510,12 +740,14 @@ object GodotPckExtractor {
         if (!mapFile.isFile) return mutableListOf()
         return mapFile.readLines(Charsets.UTF_8).mapNotNull { line ->
             val fields = line.split('\t')
-            if (fields.size != 8) return@mapNotNull null
+            if (fields.size != 8 && fields.size != 10) return@mapNotNull null
             try {
                 Mapping(
                     decodeField(fields[0]), decodeField(fields[1]), fields[2].toInt(),
                     fields[3].toInt(), fields[4].toInt(), fields[5].toInt(),
-                    fields[6], fields[7] == "1"
+                    fields[6], fields[7] == "1",
+                    sparseBundle = fields.getOrNull(8) == "1",
+                    externalRootRelativePath = fields.getOrNull(9)?.let(::decodeField).orEmpty()
                 )
             } catch (_: Exception) { null }
         }.toMutableList()
@@ -529,7 +761,9 @@ object GodotPckExtractor {
                 encodeField(mapping.sourceRelativePath), encodeField(mapping.contentRelativePath),
                 mapping.formatVersion.toString(), mapping.engineMajor.toString(),
                 mapping.engineMinor.toString(), mapping.enginePatch.toString(),
-                mapping.sourceDigest, if (mapping.canRebuild) "1" else "0"
+                mapping.sourceDigest, if (mapping.canRebuild) "1" else "0",
+                if (mapping.sparseBundle) "1" else "0",
+                encodeField(mapping.externalRootRelativePath)
             ).joinToString("\t")
         }
         temporary.writeText(text, Charsets.UTF_8)
