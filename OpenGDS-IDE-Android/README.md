@@ -30,15 +30,16 @@ OpenGDS IDE is an Android Godot/GDScript workbench for inspecting GDSC v100/v101
 - Run the native **Debug GDC (static)** analyzer: validate token references, source-position maps, line ordering, and delimiter balance; resolve source-line breakpoints to token indices and inspect nearby tokens. It does not launch Godot.
 - Decompile one or all supported GDC files and compile one or all GDScript files.
 - Import multiple standalone `.gd` / `.gdc` files directly from the Editor, with no APK requirement.
-- Repack automatically compiles workspace `.gd` files with overwrite enabled for the repack operation, then rebuilds all supported extracted PCKs.
+- Repack automatically compiles workspace `.gd` files with overwrite enabled for the repack operation, then rebuilds all supported PCK archives and sparse resource indexes before reconstructing the APK split set.
 - Chaquopy uses Python 3.11 and the bundled backend `OpenGDS.py` with `zstandard==0.15.2`.
 
 ## Godot PCK workflow
 
-- Detect and extract standalone PCK v2–v4 files found in APK ZIP entries (for example, `assets/*.pck`).
-- Preserve PCK format and engine version fields during reconstruction.
-- Verify MD5 checksums and enforce path/size limits on extraction.
-- A PCK with encrypted, delta, sparse, invalid, or otherwise skipped entries is marked non-rebuildable. APK repacking also stops if any `.pck` archive was not mapped successfully, preventing silent loss of resources.
+- Detect and inspect standalone PCK v2–v4 archives in APK ZIP entries, including Godot's `.sparsepck` asset indexes.
+- Rebuild ordinary PCK v2–v4 archives while preserving their PCK format and engine version fields.
+- Support PCK v4 sparse-bundle indexes whose external resources are stored beside the index in the APK asset tree. OpenGDS validates every indexed path, size, and MD5 before enabling rebuild.
+- When a sparse resource changes, update only its fixed-width size and MD5 fields in the sparse index. External resources remain in their original APK entries; no PCK payload is synthesized or relocated.
+- Encrypted directories, encrypted entries, delta/removal records, unsafe paths, missing resources, and unsupported PCK layouts remain non-rebuildable. APK repacking stops if any discovered `.pck` or `.sparsepck` archive is not safely mapped.
 - PCK data appended to native libraries/executables, encrypted Godot packages, and non-standard bundle layouts are not rebuilt by this version.
 
 ## APK repacking
@@ -47,7 +48,7 @@ OpenGDS IDE is an Android Godot/GDScript workbench for inspecting GDSC v100/v101
 - Repack runs the sequence: save editor buffer → compile `.gd` → assemble generated Smali/DEX trees (when present) → rebuild extracted PCK archives → reconstruct APK ZIP archive(s) using the edited workspace files.
 - Choose a default output folder in **Settings → APK repacking**. Single-APK projects export `app_name_repacked.apk`. Split APK projects export one `app_name_repacked.apks` ZIP collection containing `base.apk`, `split_1.apk`, `split_2.apk`, etc. under their original filenames, plus `META-INF/opengds-apk-set.json` with SHA-256 checksums. Enable **Always output unsigned APKs** to explicitly skip signing; a split set is named `app_name_repacked_unsigned.apks`. Otherwise OpenGDS signs every part with the same key. Any key-loading, signing, or signature-verification failure aborts export with the underlying error in Logs; it does not silently produce an unsigned file.
 - Original APK entries are no longer filtered by OpenGDS workspace-only filename rules (for example `.tmp`, `.bak`, or reserved-looking folder names); only obsolete signature records are removed before re-signing. Workspace-generated backup/temp files are still excluded from new additions.
-- Before export, OpenGDS verifies every retained and replaced archive entry by size and CRC. Logs report each source/output APK size, entry counts, uncompressed and compressed payload sizes, and GDC/PCK/native-library counts. This makes missing split files, PCKs, or other assets visible instead of silently producing an unchecked archive.
+- Before export, OpenGDS verifies every retained and replaced archive entry by size and CRC. Logs report each source/output APK size, entry counts, uncompressed and compressed payload sizes, and GDC/PCK/sparse-PCK/native-library counts. This makes missing split files, PCKs, or other assets visible instead of silently producing an unchecked archive.
 - **APK export:** The Editor has a separate **Export installable APK(s)** action in its three-dot menu; it is not the folder export. OpenGDS IDE verifies rebuilt archive contents before exporting. The default signing mode uses a persistent local Android Keystore identity; the optional unsigned mode skips signing. Unsigned files must be signed before installation. Split packages are bundled into one `.apks` collection. Extract the contained APKs and install the complete compatible set together, not just the base file. The OpenGDS `.apks` is a ZIP collection, not a Bundletool APK-set archive with `toc.pb`, so it is not directly installable by Android. The local export key differs from the original developer key, so signed exports cannot update the original installation.
 - **Editor layout:** The code editor can expand to fill the workspace content area and collapse back to the file/project layout. Switching to a different file resets its text-field state immediately so a newly decompiled `.gd` buffer is shown without stale editor content.
 - **GDScript editing:** The editor provides syntax coloring for large and normal-sized files, search highlighting, wrap-aware line numbers, standard text-field cursor/selection/clipboard behavior, and delta-based auto-pair insertion/skip-over/paired-backspace for delimiters and quotes.
